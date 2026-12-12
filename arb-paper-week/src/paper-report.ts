@@ -20,6 +20,11 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { summarize, type TradeRecord, type LedgerSummary } from "./paper.js";
+// The near-miss threshold is the cost a route must overcome to break even, so it is derived from the
+// flash premium rather than written as -5. Hardcoding it duplicated FLASH_LOAN_FEE_BPS: identical
+// today, silently wrong the moment a 0-fee source (Balancer) or a different pool is used - and the
+// report would then call a genuine near miss "far" or vice versa.
+import { FLASH_LOAN_FEE_BPS } from "./quote.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const botRoot = join(here, "..");
@@ -56,8 +61,10 @@ interface RoundTelemetry {
   bestBpsMin: number | null;
   bestBpsMax: number | null;
   bestBpsMedian: number | null;
-  /** Rounds whose best candidate was within 5 bps of breaking even - the near misses. */
+  /** Rounds whose best candidate was within the flash premium of breaking even - near misses. */
   nearMisses: number;
+  /** Distinct near-miss events: consecutive near-miss rounds collapsed into one. */
+  nearEpisodes: number;
   /** How many rounds carried edge data at all. A conclusion needs more than a handful. */
   bestBpsSamples: number;
   /** Timestamp of the last round that carried edge data, so the observation span can be judged. */
@@ -115,6 +122,8 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
   let largestBlindStreak = 0;
   const bestList: number[] = [];
   let nearMisses = 0;
+  let nearEpisodes = 0;
+  let lastNearAt: string | null = null;
   let topBps: number | null = null;
   let topRoute: string | null = null;
   let lastEdgeAt = "";
@@ -161,10 +170,23 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
           lastEdgeAt = row.at;
           // Only set once: this is the start of the edge observation, not of the whole run.
           if (!firstEdgeAt) firstEdgeAt = row.at;
+        }        // "Close" means the best candidate was indistinguishable from the floor: within the flash
+        // premium of breaking even. Those are the rounds a slightly better universe could have
+        // flipped. Derived, not hardcoded - see the import note.
+        if (row.bestBps >= -Number(FLASH_LOAN_FEE_BPS)) {
+          nearMisses++;
+          // Consecutive near-miss rounds are ONE event, not N. Two rounds 60 s apart at -2 bps is a
+          // blip that a single re-quote would chase; the same count split across hours is a market
+          // condition. The count alone cannot tell them apart, so track the clusters too.
+          if (lastNearAt && row.at !== undefined) {
+            const gapMin =
+              (Date.parse(row.at) - Date.parse(lastNearAt)) / 60_000;
+            if (gapMin > 10) nearEpisodes++;
+          } else {
+            nearEpisodes++;
+          }
+          if (row.at) lastNearAt = row.at;
         }
-        // "Close" means the best candidate was indistinguishable from the floor: within 5 bps of
-        // breaking even. Those are the rounds a slightly better universe could have flipped.
-        if (row.bestBps >= -5) nearMisses++;
         if (topBps === null || row.bestBps > topBps) {
           topBps = row.bestBps;
           topRoute = row.bestRoute ?? null;
@@ -189,6 +211,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
     bestBpsMax: bestList[bestList.length - 1] ?? null,
     bestBpsMedian: bestList.length > 0 ? bestList[Math.floor(bestList.length / 2)]! : null,
     nearMisses,
+    nearEpisodes,
     bestBpsSamples: bestList.length,
     lastEdgeAt,
     firstEdgeAt,
@@ -500,9 +523,17 @@ changes that.`);
               ? `a floor/size question, not a universe question`
               : `too rare to act on (${(rate * 100).toFixed(1)}% of rounds) — treat as noise, not a signal`;
           console.log(
-            `    ${r.nearMisses} of ${edgeSamples} round(s) came within 5 bps of breaking even over` +
+            `    ${r.nearMisses} of ${edgeSamples} round(s) came within ${Number(FLASH_LOAN_FEE_BPS)} bps of breaking even over` +
               ` ${spanMinutes.toFixed(0)} min — ${verdictWord}`
           );
+          // Rounds are not events. Two adjacent rounds at -2 bps is one blip; the same two an hour
+          // apart are two chances. Printing only the round count hides which one you have.
+          if (r.nearEpisodes !== r.nearMisses) {
+            console.log(
+              `    (those rounds collapse to ${r.nearEpisodes} distinct event(s) — near misses less than` +
+                ` 10 min apart are one episode)`
+            );
+          }
           if (rate < 0.05) {
             console.log(
               `    the best over the whole run was ${pct(r.bestBpsMax ?? 0)} against a median of` +
@@ -511,7 +542,7 @@ changes that.`);
           }
         } else {
           console.log(
-            `    none of ${edgeSamples} round(s) over ${spanMinutes.toFixed(0)} min came within 5 bps` +
+            `    none of ${edgeSamples} round(s) over ${spanMinutes.toFixed(0)} min came within ${Number(FLASH_LOAN_FEE_BPS)} bps` +
               ` (best ${pct(r.bestBpsMax ?? 0)}, spread ${spread.toFixed(0)} bps): at this size the` +
               ` universe has no near edge. Widening the token set is the lever; more hardware is not`
           );

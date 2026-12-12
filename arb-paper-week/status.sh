@@ -14,8 +14,20 @@ if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
 else
   echo "runner NOT running (or no pid file)."
 fi
-SESSIONS="$(pgrep -fc 'src/scan\.ts' 2>/dev/null || true)"
-echo "scan sessions: ${SESSIONS:-0} (3 expected: mainnet, base, bsc)"
+# Count REAL scan sessions. pgrep -f matches command lines, and tsx runs each scanner as TWO
+# processes: the wrapper `node .../tsx/dist/cli.mjs src/scan.ts ...` and the child
+# `node --import .../loader.mjs src/scan.ts ...` it spawns. Both carry `src/scan.ts`, so a plain
+# `pgrep -fc 'src/scan\.ts'` reports 6 for 3 healthy sessions - which reads as duplicates and sends
+# you hunting for a bug that is not there. Count the CHILD of each pair instead (it carries the
+# loader flag), exactly one per session. Distinct --config would hide a real duplicate: two copies
+# of mainnet.json collapse to one unique string.
+RAW="$(pgrep -af 'src/scan\.ts' 2>/dev/null || true)"
+SESSIONS="$(printf '%s\n' "$RAW" | grep -cE -- '--import|--loader' || true)"
+SESSIONS="${SESSIONS:-0}"
+echo "scan sessions: ${SESSIONS} (3 expected: mainnet, base, bsc)"
+# Each session contributes its --config twice (wrapper + child), so more than two occurrences of the
+# same config means a genuine duplicate process, unlike the wrapper/child pair.
+printf '%s\n' "$RAW" | grep -o -- '--config [^ ]*' | sort | uniq -c | awk '$1 > 2 { print "  DUPLICATE: " $2 " x" int($1/2) }'
 
 echo ""
 echo "=== files ==="
