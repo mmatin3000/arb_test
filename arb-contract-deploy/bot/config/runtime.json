@@ -1,0 +1,14 @@
+{
+  "configPath": "mainnet.json",
+  "mode": "scan",
+  "amountIn": "1.0",
+  "minProfitBps": 5,
+  "maxHops": 2,
+  "slippageBps": 30,
+  "batchSize": 50,
+  "batchConcurrency": 1,
+  "rpcUrl": "",
+  "wsUrl": "",
+  "intervalMs": 15000,
+  "trigger": "auto"
+}

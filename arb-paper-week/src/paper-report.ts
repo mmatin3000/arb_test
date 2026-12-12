@@ -1,0 +1,445 @@
+/**
+ * Reads paper ledgers and reports the band side by side across chains.
+ *
+ * The question this answers is not "how much did it make" but "can this strategy clear its own
+ * costs on any chain at all". So it prints the upper band next to the break-even line the config
+ * implies: if upper never clears break-even, no execution improvement will save the strategy,
+ * and that is worth knowing before anyone buys a paid RPC endpoint.
+ *
+ * Every ledger in a directory is pooled per chain. A 7-day session interrupted by a reboot
+ * leaves several segment files; reading only the newest would silently drop days 1-6 and report
+ * "day 7 says dead" from day-7 evidence alone. Pooling makes a week split across runs report as
+ * one week, and the report says how many segments it pooled.
+ *
+ *   npx tsx src/paper-report.ts                      # pool every ledger per chain in logs/paper
+ *   npx tsx src/paper-report.ts logs/paper           # a specific directory
+ *   npx tsx src/paper-report.ts logs/paper --json     # machine-readable
+ *   npx tsx src/paper-report.ts --ledger logs/a.jsonl # one ledger only, no pooling
+ */
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { summarize, type TradeRecord, type LedgerSummary } from "./paper.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const botRoot = join(here, "..");
+
+interface Session {
+  chainKey: string;
+  chainId: number;
+  base: string;
+  decimals: number;
+  paths: string[];
+  records: TradeRecord[];
+  summary: LedgerSummary;
+  emptySegments: number;
+  rounds?: RoundTelemetry;
+  error?: string;
+}
+
+/**
+ * What the per-round NDJSON says. This is the only evidence that separates "the market was quiet"
+ * from "the scanner was blind": an empty ledger looks identical in both cases, and a week that
+ * cannot tell them apart answers nothing.
+ */
+interface RoundTelemetry {
+  rounds: number;
+  routable: number;
+  cleared: number;
+  blind: number;
+  rpcCalls: number;
+  seconds: number;
+  firstAt: string;
+  lastAt: string;
+  largestBlindStreak: number;
+}
+
+interface RoundRow {
+  type?: string;
+  at?: string;
+  routable?: number;
+  cleared?: number;
+  rpcCalls?: number;
+  seconds?: number;
+}
+
+/** File-name prefixes that can carry a chain's round log; the file name is not the chain id. */
+function fileStems(chainKey: string): string[] {
+  switch (chainKey) {
+    case "1":
+      return ["mainnet", "ethereum"];
+    case "8453":
+      return ["base"];
+    case "56":
+      return ["bsc"];
+    default:
+      return [chainKey.toLowerCase()];
+  }
+}
+
+/** Reads every <chain>-*.rounds.jsonl next to the ledgers and folds them into one block. */
+function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
+  const stems = fileStems(chainKey);
+  const files = readdirSync(dir).filter(
+    (f) => f.endsWith(".rounds.jsonl") && stems.includes(f.split("-")[0]!.toLowerCase())
+  );
+  if (files.length === 0) return undefined;
+
+  let rounds = 0;
+  let routable = 0;
+  let cleared = 0;
+  let blind = 0;
+  let rpcCalls = 0;
+  let seconds = 0;
+  let firstAt = "";
+  let lastAt = "";
+  let streak = 0;
+  let largestBlindStreak = 0;
+
+  for (const file of files.sort()) {
+    let text: string;
+    try {
+      text = readFileSync(join(dir, file), "utf8").replace(/^\uFEFF/, "");
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let row: RoundRow;
+      try {
+        row = JSON.parse(trimmed) as RoundRow;
+      } catch {
+        continue;
+      }
+      if (row.type !== "round") continue;
+      rounds++;
+      routable += row.routable ?? 0;
+      cleared += row.cleared ?? 0;
+      rpcCalls += row.rpcCalls ?? 0;
+      seconds += row.seconds ?? 0;
+      if (row.at) {
+        if (!firstAt) firstAt = row.at;
+        lastAt = row.at;
+      }
+      if ((row.routable ?? 0) === 0) {
+        blind++;
+        streak++;
+        if (streak > largestBlindStreak) largestBlindStreak = streak;
+      } else {
+        streak = 0;
+      }
+    }
+  }
+
+  if (rounds === 0) return undefined;
+  return { rounds, routable, cleared, blind, rpcCalls, seconds, firstAt, lastAt, largestBlindStreak };
+}
+
+/** Parses one ledger file's rows. Kept single-purpose; pooling happens in loadDir. */
+function parseRows(path: string): { records: TradeRecord[]; error?: string } {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+  } catch (error) {
+    return { records: [], error: (error as Error).message };
+  }
+  const records: TradeRecord[] = [];
+  let bad = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const row = JSON.parse(trimmed) as TradeRecord;
+      if (row && typeof row.chainId === "number" && row.verdict) records.push(row);
+    } catch {
+      bad++;
+    }
+  }
+  return { records, error: bad > 0 ? `${bad} unreadable line(s) skipped` : undefined };
+}
+
+/** Human label for a chain id; the report is read by a person, not a script. */
+function chainLabel(chainId: number): string {
+  switch (chainId) {
+    case 1:
+      return "ethereum";
+    case 8453:
+      return "base";
+    case 56:
+      return "bsc";
+    default:
+      return `chain ${chainId}`;
+  }
+}
+
+/** Infinity-safe bps for a band value; the summary already guards the divide. */
+function pct(bps: number): string {
+  const sign = bps > 0 ? "+" : "";
+  return `${sign}${bps.toFixed(1)} bps`;
+}
+
+export function loadDir(dir: string, only?: string): Session[] {
+  const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+  const byChain = new Map<string, string[]>();
+
+  /** An empty ledger has no rows to identify it, so fall back to the name the runner gave it. */
+  const chainOfFile = (file: string): string => {
+    const stem = basename(file).split("-")[0]!.toLowerCase();
+    if (stem === "mainnet" || stem === "ethereum") return "1";
+    if (stem === "base") return "8453";
+    if (stem === "bsc") return "56";
+    return "unknown";
+  };
+
+  // Parse once, group by chain, then pool. Identity comes from the rows when they exist, so a
+  // renamed file cannot make BSC look like Ethereum; an empty ledger falls back to its filename.
+  const parsed = new Map<string, { records: TradeRecord[]; error?: string }>();
+  for (const file of files) {
+    const path = join(dir, file);
+    parsed.set(path, parseRows(path));
+    const { records } = parsed.get(path)!;
+    const first = records[0];
+    const key = first ? `${first.chainId}` : chainOfFile(file);
+    if (only && key !== only) continue;
+    const segments = byChain.get(key);
+    if (segments) segments.push(path);
+    else byChain.set(key, [path]);
+  }
+
+  const sessions: Session[] = [];
+  for (const [key, paths] of byChain) {
+    // Pool every segment. summarize() sums quoted/booked/gas linearly over records, so pooling
+    // the records before summarising is exact aggregation - a week in pieces reads as one week.
+    const pooled: TradeRecord[] = [];
+    const parseErrors: string[] = [];
+    let emptySegments = 0;
+    let chainId = Number(key);
+    let base = "";
+    let decimals: number | undefined;
+    for (const path of paths) {
+      const { records, error } = parsed.get(path)!;
+      if (error) parseErrors.push(`${basename(path)}: ${error}`);
+      const first = records[0];
+      if (!first) {
+        emptySegments++;
+        continue;
+      }
+      chainId = first.chainId;
+      base = base || first.base;
+      decimals = decimals ?? first.decimals;
+      pooled.push(...records);
+    }
+    const dec = decimals ?? 18;
+    const error =
+      parseErrors.length > 0
+        ? parseErrors.join("; ")
+        : emptySegments > 0
+          ? `${paths.length} segment(s) pooled, ${emptySegments} empty (ran, nothing booked)`
+          : paths.length > 1
+            ? `${paths.length} segments pooled`
+            : undefined;
+    sessions.push({
+      chainKey: key,
+      chainId: Number.isFinite(chainId) ? chainId : 0,
+      base: base || chainLabel(Number.isFinite(chainId) ? chainId : 0),
+      decimals: dec,
+      paths,
+      records: pooled,
+      summary: summarize(pooled, dec),
+      emptySegments,
+      rounds: readRounds(dir, key),
+      error,
+    });
+  }
+  return sessions.sort((a, b) => a.chainId - b.chainId);
+}
+
+function main(): void {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(`arb-bot paper report
+
+  [dir]              directory of ledgers (default logs/paper)
+  --ledger <path>    read one specific ledger instead of a directory
+  --json             machine-readable output
+
+The report shows the upper/observed/lower band per chain next to the break-even line the
+config implies. Every ledger in the directory is pooled per chain - a week interrupted by a
+reboot produces several segments, and they report as one week. upper is a ceiling, not a
+return. If no chain clears break-even, the verdict says so - no amount of extra hardware
+changes that.`);
+    return;
+  }
+
+  const wantJson = argv.includes("--json");
+  const ledgerFlag = argv.indexOf("--ledger");
+  const explicit = ledgerFlag >= 0 ? argv[ledgerFlag + 1] : undefined;
+  const positional = argv.filter((a) => !a.startsWith("--") && a !== explicit)[0];
+  // A single .jsonl path is a file, not a directory. Accept it the same way --ledger does, so
+  // "report this one session" does not require knowing which flag to reach for.
+  const rawFile = explicit ?? (positional && positional.endsWith(".jsonl") ? positional : undefined);
+  const oneFile = rawFile ? (isAbsolute(rawFile) ? rawFile : resolve(process.cwd(), rawFile)) : undefined;
+
+  let sessions: Session[];
+  if (oneFile) {
+    const { records, error } = parseRows(oneFile);
+    const first = records[0];
+    sessions = [
+      {
+        chainKey: first ? String(first.chainId) : "unknown",
+        chainId: first?.chainId ?? 0,
+        base: first?.base ?? "?",
+        decimals: first?.decimals ?? 18,
+        paths: [oneFile],
+        records,
+        summary: summarize(records, first?.decimals ?? 18),
+        emptySegments: 0,
+        error,
+      },
+    ];
+  } else {
+    // A path given by the reader is relative to where they are standing; only the default is
+    // relative to the bot directory. Resolving a user's path against the repo silently pointed
+    // the report at a different file than the one they named.
+    const dir = positional ? (isAbsolute(positional) ? positional : resolve(process.cwd(), positional)) : join(botRoot, "logs/paper");
+    if (!existsSync(dir)) {
+      console.error(`no such directory: ${dir}\nRun a session first: npx tsx src/paper-run.ts --minutes 60`);
+      process.exit(2);
+    }
+    sessions = loadDir(dir);
+    if (sessions.length === 0) {
+      console.error(`no ledgers in ${dir}\nRun a session first: npx tsx src/paper-run.ts --minutes 60`);
+      process.exit(2);
+    }
+  }
+
+  if (wantJson) {
+    const payload = sessions.map((s) => ({
+      chain: s.chainKey,
+      chainId: s.chainId,
+      base: s.base,
+      ledgers: s.paths,
+      trades: s.summary.trades,
+      fills: s.summary.fills,
+      reverts: s.summary.reverts,
+      unverifiable: s.summary.unverifiable,
+      upperBps: s.summary.upperBps,
+      observedBps: s.summary.observedBps,
+      lowerBps: s.summary.lowerBps,
+      successRate: s.summary.successRate,
+      gasSpent: s.summary.gasSpent,
+      rounds: s.rounds ?? null,
+      error: s.error,
+    }));
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  const segmentCount = sessions.reduce((sum, s) => sum + s.paths.length, 0);
+  console.log(`\npaper band report — ${sessions.length} chain(s), ${segmentCount} ledger segment(s) pooled\n`);
+  console.log(
+    "chain".padEnd(10) +
+      "base".padEnd(6) +
+      "trades".padStart(6) +
+      "fills".padStart(7) +
+      "reverts".padStart(9) +
+      "upper".padStart(12) +
+      "observed".padStart(12) +
+      "lower".padStart(12) +
+      "  verdict"
+  );
+  console.log("-".repeat(88));
+
+  let anyPositiveUpper = false;
+  for (const s of sessions) {
+    const sm = s.summary;
+    const negativeUpper = sm.upperBps <= 0;
+    // A ceiling below zero means the strategy loses money even when every attempt fills.
+    const verdict = sm.trades === 0 ? "no attempts" : negativeUpper ? "dead" : "worth watching";
+    if (!negativeUpper && sm.trades > 0) anyPositiveUpper = true;
+    console.log(
+      `${chainLabel(s.chainId).padEnd(10)}` +
+        `${s.base.padEnd(6)}` +
+        `${sm.trades}`.padStart(6) +
+      `${sm.fills}`.padStart(7) +
+        `${sm.reverts}`.padStart(9) +
+        `${pct(sm.upperBps)}`.padStart(12) +
+        `${pct(sm.observedBps)}`.padStart(12) +
+        `${pct(sm.lowerBps)}`.padStart(12) +
+        `  ${verdict}`
+    );
+    if (s.error) console.log(`  ! ${s.error}`);
+    if (sm.unverifiable > 0) {
+      // The most important line in the report when it appears: these rows were never simulated,
+      // so every "the market said no" drawn from them would be fiction.
+      console.log(
+        `  ! ${sm.unverifiable} row(s) could not be simulated (no executor / no contract code / RPC down).` +
+          ` They are excluded from trades, gas and every band. Deploy the executor and re-run.`
+      );
+    }
+    if (s.rounds) {
+      const r = s.rounds;
+      // The line that makes silence honest: rounds scanned and routable quotes prove the scanner
+      // was alive. Without it an empty chain and a broken RPC endpoint print the same row.
+      console.log(
+        `  · ${r.rounds} round(s), ${r.routable} routable quote(s), ${r.cleared} cleared, ` +
+          `${r.blind} blind, ${r.rpcCalls} rpc call(s)`
+      );
+      if (r.largestBlindStreak >= 3) {
+        console.log(`  ! longest blind streak: ${r.largestBlindStreak} round(s) — suspect the endpoint, not the market`);
+      }
+    } else {
+      console.log(`  · no round telemetry (start the runner with --log-rounds to record it)`);
+    }
+  }
+
+  // Break-even: gas + Aave premium, measured per attempt and averaged. Using the first row's
+  // raw gas against its own amount understated nothing but produced 0.0 bps when the row had no
+  // gasCostRaw, which read as "gas is free".
+  const priced = sessions.flatMap((s) =>
+    s.records.filter((r) => r.verdict !== "missed" && r.gasCostRaw && r.amountRaw)
+  );
+  const gasBps =
+    priced.length > 0
+      ? priced.reduce((sum, r) => {
+          const gas = BigInt(r.gasCostRaw!);
+          const amount = BigInt(r.amountRaw) || 1n;
+          return sum + Number((gas * 10_000n) / amount);
+        }, 0) / priced.length
+      : 0;
+  const premiumBps = 5;
+  const breakEven = gasBps + premiumBps;
+
+  console.log("");
+  console.log(`break-even at this size: ~${breakEven.toFixed(1)} bps (gas ${gasBps.toFixed(1)} + flash ${premiumBps})`);
+  if (priced.length === 0) {
+    console.log("  (no priced attempt this session, so gas is not included above)");
+  }
+  console.log("upper is a ceiling, not a return: execution can only land at or below it.");
+  console.log("");
+
+  if (!anyPositiveUpper) {
+    console.log("VERDICT: upper never clears zero on any chain.");
+    console.log("Every attempt would have to fill at the quoted price just to break even on gas,");
+    console.log("and nothing is left over. More hardware, a paid RPC or a faster loop will not fix");
+    console.log("this — the edge is not there at this size and universe. Options: widen the token");
+    console.log("and pair set, increase size so gas is a smaller share, or stop.");
+  } else {
+    const best = [...sessions].sort((a, b) => b.summary.upperBps - a.summary.upperBps)[0]!;
+    console.log(`VERDICT: ${chainLabel(best.chainId)} (${best.base}) shows a positive upper band (${pct(best.summary.upperBps)}).`);
+    console.log(`Before spending anything, confirm observed is also positive (${pct(best.summary.observedBps)})`);
+    console.log("and that it survives a full week: one good hour is noise, not an edge.");
+  }
+  console.log("");
+}
+
+/** Run main only when invoked as a script; tests import loadDir and must not trigger output. */
+const invokedDirectly = (() => {
+  try {
+    return import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href;
+  } catch {
+    return false;
+  }
+})();
+if (invokedDirectly) main();

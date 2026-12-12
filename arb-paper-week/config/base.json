@@ -1,0 +1,102 @@
+{
+    "name": "base",
+    "chainId": 8453,
+    "rpcUrl": "https://base-rpc.publicnode.com",
+    "baseToken": "WETH",
+    "nativeToken": "WETH",
+    "aavePool": "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5",
+    "relayUrl": "https://relay.flashbots.net",
+    "tokens": [
+        {
+            "symbol": "WETH",
+            "address": "0x4200000000000000000000000000000000000006",
+            "decimals": 18
+        },
+        {
+            "symbol": "USDC",
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "decimals": 6
+        },
+        {
+            "symbol": "USDbC",
+            "address": "0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA",
+            "decimals": 6
+        },
+        {
+            "symbol": "cbBTC",
+            "address": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+            "decimals": 8
+        },
+        {
+            "symbol": "AERO",
+            "address": "0x940181a94A35A4569E4529A3CDfB74e38FD98631",
+            "decimals": 18
+        }
+    ],
+    "venues": [
+        {
+            "id": "uniswap-v2",
+            "dex": "v2",
+            "label": "UniswapV2",
+            "router": "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24"
+        },
+        {
+            "id": "uniswap-v3",
+            "dex": "v3-02",
+            "label": "UniswapV3",
+            "router": "0x2626664c2603336E57B271c5C0b26F421741e481",
+            "quoter": "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
+            "feeTiers": [
+                500,
+                3000
+            ]
+        },
+        {
+            "id": "aerodrome",
+            "dex": "aerodrome",
+            "label": "Aerodrome",
+            "router": "0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43",
+            "factory": "0x420DD381b31aEf6683db6B902084cB0FFECe40Da",
+            "stablePairs": [
+                "USDC/USDbC"
+            ],
+            "volatilePairs": [
+                "WETH/USDC",
+                "WETH/USDbC",
+                "WETH/cbBTC",
+                "WETH/AERO"
+            ]
+        }
+    ],
+    "pairs": [
+        {
+            "a": "WETH",
+            "b": "USDC"
+        },
+        {
+            "a": "WETH",
+            "b": "USDbC"
+        },
+        {
+            "a": "USDC",
+            "b": "USDbC"
+        },
+        {
+            "a": "WETH",
+            "b": "cbBTC"
+        },
+        {
+            "a": "WETH",
+            "b": "AERO"
+        }
+    ],
+    "defaults": {
+        "amountIn": "1.0",
+        "minProfitBps": 5,
+        "maxHops": 3,
+        "slippageBps": 30,
+        "batchSize": 50,
+        "batchConcurrency": 1
+    },
+    "wsUrl": "wss://base-rpc.publicnode.com"
+}

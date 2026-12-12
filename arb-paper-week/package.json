@@ -1,0 +1,24 @@
+{
+  "name": "arb-paper",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Paper-mode arbitrage scanner: quotes every route, eth_calls each attempt, books the result. Never signs, never sends.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "paper:run": "tsx src/paper-run.ts",
+    "paper:report": "tsx src/paper-report.ts",
+    "verify": "tsx src/verify.ts",
+    "scan": "tsx src/scan.ts"
+  },
+  "dependencies": {
+    "ethers": "^6.13.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}
