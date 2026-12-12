@@ -58,6 +58,8 @@ interface RoundTelemetry {
   bestBpsMedian: number | null;
   /** Rounds whose best candidate was within 5 bps of breaking even - the near misses. */
   nearMisses: number;
+  /** How many rounds carried edge data at all. A conclusion needs more than a handful. */
+  bestBpsSamples: number;
   /** The single best route seen across the whole run, with its edge. */
   topBps: number | null;
   topRoute: string | null;
@@ -175,6 +177,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
     bestBpsMax: bestList[bestList.length - 1] ?? null,
     bestBpsMedian: bestList.length > 0 ? bestList[Math.floor(bestList.length / 2)]! : null,
     nearMisses,
+    bestBpsSamples: bestList.length,
     topBps,
     topRoute,
   };
@@ -439,21 +442,32 @@ changes that.`);
       }
       // How close did it get? This is the number that decides what to try next, and until now it
       // was computed every round and discarded.
+      // How close did it get? This is the number that decides what to try next, and until now it
+      // was computed every round and discarded.
+      const edgeSamples = r.bestBpsSamples;
       if (r.topBps !== null && r.cleared === 0) {
         const median = r.bestBpsMedian ?? 0;
         console.log(
           `  ~ best edge seen: ${pct(r.topBps)}  (median best ${pct(median)}, worst ${pct(r.bestBpsMin ?? 0)})`
         );
         console.log(`    ${r.topRoute ?? "?"}`);
-        if (r.nearMisses > 0) {
+        // A conclusion from a handful of rounds is noise. The median of one sample is that sample,
+        // which is how a single round printed as "median best -7, worst -7" and then asserted
+        // "none came within 5 bps" for the whole week.
+        if (edgeSamples < 20) {
           console.log(
-            `    ${r.nearMisses} round(s) came within 5 bps of breaking even — this is a floor/size` +
-              ` question, not a universe question`
+            `    only ${edgeSamples} round(s) recorded the edge so far — too few to conclude anything.` +
+              ` Let it run; this becomes a real answer after a day or so.`
+          );
+        } else if (r.nearMisses > 0) {
+          console.log(
+            `    ${r.nearMisses} of ${edgeSamples} round(s) came within 5 bps of breaking even — this is a` +
+              ` floor/size question, not a universe question`
           );
         } else {
           console.log(
-            `    none came within 5 bps: at this size the universe has no near edge. Widening the` +
-              ` token set is the lever to try; more hardware is not`
+            `    none of ${edgeSamples} round(s) came within 5 bps: at this size the universe has no near` +
+              ` edge. Widening the token set is the lever to try; more hardware is not`
           );
         }
       } else if (r.topBps === null) {
@@ -488,9 +502,15 @@ changes that.`);
   const breakEven = gasBps + premiumBps;
 
   console.log("");
-  console.log(`break-even at this size: ~${breakEven.toFixed(1)} bps (gas ${gasBps.toFixed(1)} + flash ${premiumBps})`);
   if (priced.length === 0) {
-    console.log("  (no priced attempt this session, so gas is not included above)");
+    // Printing "~5.0 bps (gas 0.0 + flash 5)" claims gas is free. It is not measured at all, and
+    // at 1 WETH gas is a large share of break-even - the number a reader would use to judge the
+    // edge. Say unknown rather than zero.
+    console.log(`break-even at this size: unknown — the 5 bps flash premium plus gas that has not`);
+    console.log(`been measured yet (no attempt was ever simulated, so no gas figure exists).`);
+    console.log(`At 1 WETH gas is usually 10-16 bps, which would put break-even near 15-21 bps.`);
+  } else {
+    console.log(`break-even at this size: ~${breakEven.toFixed(1)} bps (gas ${gasBps.toFixed(1)} + flash ${premiumBps})`);
   }
   console.log("upper is a ceiling, not a return: execution can only land at or below it.");
   console.log("");
