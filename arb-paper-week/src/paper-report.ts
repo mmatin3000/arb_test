@@ -62,6 +62,9 @@ interface RoundTelemetry {
   bestBpsSamples: number;
   /** Timestamp of the last round that carried edge data, so the observation span can be judged. */
   lastEdgeAt: string;
+  /** Timestamp of the FIRST round that carried edge data. Not the same as firstAt: a run resumed
+   * after a build change has old rounds with no edge field, and using firstAt measured back to them. */
+  firstEdgeAt: string;
   /** The single best route seen across the whole run, with its edge. */
   topBps: number | null;
   topRoute: string | null;
@@ -115,6 +118,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
   let topBps: number | null = null;
   let topRoute: string | null = null;
   let lastEdgeAt = "";
+  let firstEdgeAt = "";
 
   for (const file of files.sort()) {
     let text: string;
@@ -153,7 +157,11 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
       // Only rounds from builds that recorded the edge can contribute; older rows have no field.
       if (typeof row.bestBps === "number") {
         bestList.push(row.bestBps);
-        if (row.at) lastEdgeAt = row.at;
+        if (row.at) {
+          lastEdgeAt = row.at;
+          // Only set once: this is the start of the edge observation, not of the whole run.
+          if (!firstEdgeAt) firstEdgeAt = row.at;
+        }
         // "Close" means the best candidate was indistinguishable from the floor: within 5 bps of
         // breaking even. Those are the rounds a slightly better universe could have flipped.
         if (row.bestBps >= -5) nearMisses++;
@@ -183,6 +191,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
     nearMisses,
     bestBpsSamples: bestList.length,
     lastEdgeAt,
+    firstEdgeAt,
     topBps,
     topRoute,
   };
@@ -471,12 +480,15 @@ changes that.`);
         );
         console.log(`    ${r.topRoute ?? "?"}`);
 
-        const spanMinutes = minutesBetween(r.firstAt, r.lastEdgeAt);
+        const spanMinutes = minutesBetween(r.firstEdgeAt, r.lastEdgeAt);
         const spread = (r.bestBpsMax ?? 0) - (r.bestBpsMin ?? 0);
-        if (spanMinutes < 10) {
+        // 30 minutes of a stable spread is not a week. The recommendation that follows ("widen the
+        // token set") is a multi-day judgement, so demand hours before making it - the same rule the
+        // runbook applies to the verdict itself: one good hour is noise, not an edge.
+        if (spanMinutes < 180) {
           console.log(
             `    only ${spanMinutes.toFixed(0)} min of edge data across ${edgeSamples} round(s) — too` +
-              ` short to conclude anything. This becomes a real answer after a few hours.`
+              ` short to recommend anything. Let it run for a few hours first.`
           );
         } else if (r.nearMisses > 0) {
           console.log(
