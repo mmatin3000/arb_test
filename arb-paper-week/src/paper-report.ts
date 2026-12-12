@@ -60,6 +60,8 @@ interface RoundTelemetry {
   nearMisses: number;
   /** How many rounds carried edge data at all. A conclusion needs more than a handful. */
   bestBpsSamples: number;
+  /** Timestamp of the last round that carried edge data, so the observation span can be judged. */
+  lastEdgeAt: string;
   /** The single best route seen across the whole run, with its edge. */
   topBps: number | null;
   topRoute: string | null;
@@ -112,6 +114,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
   let nearMisses = 0;
   let topBps: number | null = null;
   let topRoute: string | null = null;
+  let lastEdgeAt = "";
 
   for (const file of files.sort()) {
     let text: string;
@@ -150,6 +153,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
       // Only rounds from builds that recorded the edge can contribute; older rows have no field.
       if (typeof row.bestBps === "number") {
         bestList.push(row.bestBps);
+        if (row.at) lastEdgeAt = row.at;
         // "Close" means the best candidate was indistinguishable from the floor: within 5 bps of
         // breaking even. Those are the rounds a slightly better universe could have flipped.
         if (row.bestBps >= -5) nearMisses++;
@@ -178,6 +182,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
     bestBpsMedian: bestList.length > 0 ? bestList[Math.floor(bestList.length / 2)]! : null,
     nearMisses,
     bestBpsSamples: bestList.length,
+    lastEdgeAt,
     topBps,
     topRoute,
   };
@@ -218,6 +223,15 @@ function chainLabel(chainId: number): string {
     default:
       return `chain ${chainId}`;
   }
+}
+
+/** Minutes between two ISO timestamps; 0 when either is missing or unparseable. */
+function minutesBetween(from: string, to: string): number {
+  if (!from || !to) return 0;
+  const a = Date.parse(from);
+  const b = Date.parse(to);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.max(0, (b - a) / 60_000);
 }
 
 /** Infinity-safe bps for a band value; the summary already guards the divide. */
@@ -444,6 +458,11 @@ changes that.`);
       // was computed every round and discarded.
       // How close did it get? This is the number that decides what to try next, and until now it
       // was computed every round and discarded.
+      //
+      // A count threshold is the wrong test: 20 rounds of a rock-stable value is one finding, not
+      // twenty, and an arbitrary "<20" made BSC (20 samples) print a conclusion while mainnet (19)
+      // printed "too few" - the same evidence, opposite verdicts. What actually matters is whether
+      // the observation SPANS time and is not a single sample.
       const edgeSamples = r.bestBpsSamples;
       if (r.topBps !== null && r.cleared === 0) {
         const median = r.bestBpsMedian ?? 0;
@@ -451,23 +470,24 @@ changes that.`);
           `  ~ best edge seen: ${pct(r.topBps)}  (median best ${pct(median)}, worst ${pct(r.bestBpsMin ?? 0)})`
         );
         console.log(`    ${r.topRoute ?? "?"}`);
-        // A conclusion from a handful of rounds is noise. The median of one sample is that sample,
-        // which is how a single round printed as "median best -7, worst -7" and then asserted
-        // "none came within 5 bps" for the whole week.
-        if (edgeSamples < 20) {
+
+        const spanMinutes = minutesBetween(r.firstAt, r.lastEdgeAt);
+        const spread = (r.bestBpsMax ?? 0) - (r.bestBpsMin ?? 0);
+        if (spanMinutes < 10) {
           console.log(
-            `    only ${edgeSamples} round(s) recorded the edge so far — too few to conclude anything.` +
-              ` Let it run; this becomes a real answer after a day or so.`
+            `    only ${spanMinutes.toFixed(0)} min of edge data across ${edgeSamples} round(s) — too` +
+              ` short to conclude anything. This becomes a real answer after a few hours.`
           );
         } else if (r.nearMisses > 0) {
           console.log(
-            `    ${r.nearMisses} of ${edgeSamples} round(s) came within 5 bps of breaking even — this is a` +
-              ` floor/size question, not a universe question`
+            `    ${r.nearMisses} of ${edgeSamples} round(s) came within 5 bps of breaking even over` +
+              ` ${spanMinutes.toFixed(0)} min — a floor/size question, not a universe question`
           );
         } else {
           console.log(
-            `    none of ${edgeSamples} round(s) came within 5 bps: at this size the universe has no near` +
-              ` edge. Widening the token set is the lever to try; more hardware is not`
+            `    none of ${edgeSamples} round(s) over ${spanMinutes.toFixed(0)} min came within 5 bps` +
+              ` (best ${pct(r.bestBpsMax ?? 0)}, spread ${spread.toFixed(0)} bps): at this size the` +
+              ` universe has no near edge. Widening the token set is the lever; more hardware is not`
           );
         }
       } else if (r.topBps === null) {
