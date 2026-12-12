@@ -616,10 +616,14 @@ changes that.`);
     console.log("size produces no edge above the floor - that IS a result, just not a band.");
   } else if (!anyPositiveUpper) {
     console.log("VERDICT: upper never clears zero on any chain.");
-    console.log("Every attempt would have to fill at the quoted price just to break even on gas,");
+    console.log("Every attempt would have to fill at the quoted price just to break even on cost,");
     console.log("and nothing is left over. More hardware, a paid RPC or a faster loop will not fix");
-    console.log("this — the edge is not there at this size and universe. Options: widen the token");
-    console.log("and pair set, increase size so gas is a smaller share, or stop.");
+    console.log("this - the edge is not there at this size and universe. Options: widen the token");
+    // Gas at 1 WETH measures ~0.0 bps, so "increase size so gas amortises" is dead advice: the
+    // binding cost is the 5 bps flash premium, which is a flat RATE and does not shrink with size.
+    // Sizing up only helps against a fixed cost, and there is none left to shrink.
+    console.log("and pair set, or stop. Sizing up will not help: the binding cost is the 5 bps flash");
+    console.log("premium, which is a rate and scales with size, while measured gas is already ~0.0 bps.");
   } else {
     const best = [...sessions].sort((a, b) => b.summary.upperBps - a.summary.upperBps)[0]!;
     console.log(`VERDICT: ${chainLabel(best.chainId)} (${best.base}) shows a positive upper band (${pct(best.summary.upperBps)}).`);
