@@ -417,7 +417,18 @@ async function main(): Promise<void> {
         `${round.rpcCalls} rpc calls, ${round.cleared} cleared`
     );
     emit({ type: "round", ...round });
-    observer.event("round", { routable: round.routable, cleared: round.cleared, rpcCalls: round.rpcCalls, seconds: round.seconds });
+    observer.event("round", {
+      routable: round.routable,
+      cleared: round.cleared,
+      rpcCalls: round.rpcCalls,
+      seconds: round.seconds,
+      // The best candidate's edge, even when nothing clears. Without it the telemetry can only say
+      // "nothing passed the floor" - it cannot say whether the best was -3 bps (a floor or size
+      // question) or -400 bps (a universe question). That difference decides what to try next, and
+      // it was being computed every round and thrown away.
+      bestBps: round.candidates[0]?.netBps ?? null,
+      bestRoute: round.candidates[0]?.route ?? null,
+    });
 
     if (round.cleared > 0) {
       const best = round.candidates[0];

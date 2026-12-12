@@ -52,6 +52,15 @@ interface RoundTelemetry {
   firstAt: string;
   lastAt: string;
   largestBlindStreak: number;
+  /** Best candidate edge per round. How close the universe actually got. */
+  bestBpsMin: number | null;
+  bestBpsMax: number | null;
+  bestBpsMedian: number | null;
+  /** Rounds whose best candidate was within 5 bps of breaking even - the near misses. */
+  nearMisses: number;
+  /** The single best route seen across the whole run, with its edge. */
+  topBps: number | null;
+  topRoute: string | null;
 }
 
 interface RoundRow {
@@ -61,6 +70,8 @@ interface RoundRow {
   cleared?: number;
   rpcCalls?: number;
   seconds?: number;
+  bestBps?: number | null;
+  bestRoute?: string | null;
 }
 
 /** File-name prefixes that can carry a chain's round log; the file name is not the chain id. */
@@ -95,6 +106,10 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
   let lastAt = "";
   let streak = 0;
   let largestBlindStreak = 0;
+  const bestList: number[] = [];
+  let nearMisses = 0;
+  let topBps: number | null = null;
+  let topRoute: string | null = null;
 
   for (const file of files.sort()) {
     let text: string;
@@ -129,11 +144,40 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
       } else {
         streak = 0;
       }
+
+      // Only rounds from builds that recorded the edge can contribute; older rows have no field.
+      if (typeof row.bestBps === "number") {
+        bestList.push(row.bestBps);
+        // "Close" means the best candidate was indistinguishable from the floor: within 5 bps of
+        // breaking even. Those are the rounds a slightly better universe could have flipped.
+        if (row.bestBps >= -5) nearMisses++;
+        if (topBps === null || row.bestBps > topBps) {
+          topBps = row.bestBps;
+          topRoute = row.bestRoute ?? null;
+        }
+      }
     }
   }
 
   if (rounds === 0) return undefined;
-  return { rounds, routable, cleared, blind, rpcCalls, seconds, firstAt, lastAt, largestBlindStreak };
+  bestList.sort((a, b) => a - b);
+  return {
+    rounds,
+    routable,
+    cleared,
+    blind,
+    rpcCalls,
+    seconds,
+    firstAt,
+    lastAt,
+    largestBlindStreak,
+    bestBpsMin: bestList[0] ?? null,
+    bestBpsMax: bestList[bestList.length - 1] ?? null,
+    bestBpsMedian: bestList.length > 0 ? bestList[Math.floor(bestList.length / 2)]! : null,
+    nearMisses,
+    topBps,
+    topRoute,
+  };
 }
 
 /** Parses one ledger file's rows. Kept single-purpose; pooling happens in loadDir. */
@@ -392,6 +436,26 @@ changes that.`);
       );
       if (r.largestBlindStreak >= 3) {
         console.log(`  ! longest blind streak: ${r.largestBlindStreak} round(s) — suspect the endpoint, not the market`);
+      }
+      // How close did it get? This is the number that decides what to try next, and until now it
+      // was computed every round and discarded.
+      if (r.topBps !== null && r.cleared === 0) {
+        const median = r.bestBpsMedian ?? 0;
+        console.log(
+          `  ~ best edge seen: ${pct(r.topBps)}  (median best ${pct(median)}, worst ${pct(r.bestBpsMin ?? 0)})`
+        );
+        console.log(`    ${r.topRoute ?? "?"}`);
+        if (r.nearMisses > 0) {
+          console.log(
+            `    ${r.nearMisses} round(s) came within 5 bps of breaking even — this is a floor/size` +
+              ` question, not a universe question`
+          );
+        } else {
+          console.log(
+            `    none came within 5 bps: at this size the universe has no near edge. Widening the` +
+              ` token set is the lever to try; more hardware is not`
+          );
+        }
       }
     } else {
       console.log(`  · no round telemetry (start the runner with --log-rounds to record it)`);
