@@ -439,13 +439,26 @@ async function main(): Promise<void> {
     }
 
     if (round.cleared === 0) {
+      // Returning here without printing anything made `--top 5` silently useless in the one case
+      // that matters: nothing cleared. "0 cleared" then tells you nothing about how close it got.
+      // The candidates exist either way, so show them, labelled as below the floor.
+      if (!json && round.candidates.length > 0) {
+        // engine.scan resolved the floor from the config when no flag was given; read it back
+        // rather than printing the raw flag, which is undefined in that case.
+        const floor = opts.minBps ?? 0;
+        say(`  nothing cleared the ${floor > 0 ? `${floor} bps ` : ""}floor; the closest were:`);
+        round.candidates.slice(0, opts.top).forEach((c) => {
+          say(`  ${c.rank}. ${c.netBps >= 0 ? "+" : ""}${c.netBps} bps  net ${c.netProfit}`);
+          say(`     ${c.route}`);
+        });
+      }
       if (opts.explain && json === false) {
         const best = round.candidates[0];
         if (best) say(`  best: ${best.netBps >= 0 ? "+" : ""}${best.netBps} bps  ${best.route}`);
         const sim = await engine.simulate(0, 0n);
         say(sim.ok ? "  eth_call succeeded at minProfit=0 — executable, below the floor." : `  reverted: ${sim.error}`);
       }
-      return { filled: false, cleared: 0, blind: true };
+      return { filled: false, cleared: 0, blind: round.routable === 0 };
     }
 
     round.candidates.slice(0, opts.top).forEach((c) => {
