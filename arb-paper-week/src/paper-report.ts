@@ -491,10 +491,24 @@ changes that.`);
               ` short to recommend anything. Let it run for a few hours first.`
           );
         } else if (r.nearMisses > 0) {
+          // A handful of near misses in hundreds of rounds is noise, not a signal. Reporting "1 of
+          // 307 came within 5 bps" as "a floor/size question" overstates it: 0.3% of rounds is what
+          // a random walk produces, and acting on it would be reading tea leaves.
+          const rate = r.nearMisses / edgeSamples;
+          const verdictWord =
+            rate >= 0.05
+              ? `a floor/size question, not a universe question`
+              : `too rare to act on (${(rate * 100).toFixed(1)}% of rounds) — treat as noise, not a signal`;
           console.log(
             `    ${r.nearMisses} of ${edgeSamples} round(s) came within 5 bps of breaking even over` +
-              ` ${spanMinutes.toFixed(0)} min — a floor/size question, not a universe question`
+              ` ${spanMinutes.toFixed(0)} min — ${verdictWord}`
           );
+          if (rate < 0.05) {
+            console.log(
+              `    the best over the whole run was ${pct(r.bestBpsMax ?? 0)} against a median of` +
+                ` ${pct(r.bestBpsMedian ?? 0)} — judge the run by the median, not the outliers`
+            );
+          }
         } else {
           console.log(
             `    none of ${edgeSamples} round(s) over ${spanMinutes.toFixed(0)} min came within 5 bps` +
@@ -535,12 +549,13 @@ changes that.`);
 
   console.log("");
   if (priced.length === 0) {
-    // Printing "~5.0 bps (gas 0.0 + flash 5)" claims gas is free. It is not measured at all, and
-    // at 1 WETH gas is a large share of break-even - the number a reader would use to judge the
-    // edge. Say unknown rather than zero.
-    console.log(`break-even at this size: unknown — the 5 bps flash premium plus gas that has not`);
-    console.log(`been measured yet (no attempt was ever simulated, so no gas figure exists).`);
-    console.log(`At 1 WETH gas is usually 10-16 bps, which would put break-even near 15-21 bps.`);
+    // netBps already subtracts the flash premium AND gas - that is what "net" means in this code
+    // (engine.netProfit = gross - flashFee - gasCost). So a small negative best edge is far closer
+    // to viable than a raw "break-even" framing suggests. Saying "gas is usually 10-16 bps" here was
+    // wrong twice over: it implied break-even is 15-21 bps, when the printed edge is already net of
+    // measured gas, and it ignored that gas is currently ~0.0 bps.
+    console.log(`break-even: the printed edges are ALREADY net of flash fee + measured gas.`);
+    console.log(`A best edge of -2 bps means a route 2 bps short of paying for itself, not 20.`);
   } else {
     console.log(`break-even at this size: ~${breakEven.toFixed(1)} bps (gas ${gasBps.toFixed(1)} + flash ${premiumBps})`);
   }
