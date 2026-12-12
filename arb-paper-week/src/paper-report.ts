@@ -456,6 +456,14 @@ changes that.`);
               ` token set is the lever to try; more hardware is not`
           );
         }
+      } else if (r.topBps === null) {
+        // Silence here used to mean "the field was absent" and looked identical to "nothing to
+        // report". A session started before the field existed writes rows without it, and only a
+        // process restart changes that - so say so instead of printing nothing.
+        console.log(
+          `  · no edge data: this session's rounds were written by a build that did not record it.` +
+            ` Restart the run (same ledger dir, it pools) to start recording the closest edge.`
+        );
       }
     } else {
       console.log(`  · no round telemetry (start the runner with --log-rounds to record it)`);
