@@ -352,8 +352,12 @@ changes that.`);
   console.log("-".repeat(88));
 
   let anyPositiveUpper = false;
+  let totalTrades = 0;
+  let totalUnverifiable = 0;
   for (const s of sessions) {
     const sm = s.summary;
+    totalTrades += sm.trades;
+    totalUnverifiable += sm.unverifiable;
     const negativeUpper = sm.upperBps <= 0;
     // A ceiling below zero means the strategy loses money even when every attempt fills.
     const verdict = sm.trades === 0 ? "no attempts" : negativeUpper ? "dead" : "worth watching";
@@ -419,7 +423,28 @@ changes that.`);
   console.log("upper is a ceiling, not a return: execution can only land at or below it.");
   console.log("");
 
-  if (!anyPositiveUpper) {
+  if (totalTrades === 0) {
+    // No attempt was ever simulated, so there is no band to read. Saying "upper never clears zero"
+    // here would be the report inventing a verdict from an empty file - and it did: a run with
+    // 1,592 rounds and 198,952 routable quotes printed "the edge is not there" while the ledger
+    // held nothing at all. The honest answer is that this session produced no evidence yet.
+    console.log("VERDICT: no verdict — nothing was ever simulated, so there is no band to read.");
+    console.log("");
+    console.log("The scanner ran: the round telemetry above shows it quoting every round.");
+    console.log("The ledger is empty because no candidate cleared the floor and got simulated,");
+    console.log("or because a simulation could not run (no executor deployed).");
+    if (totalUnverifiable > 0) {
+      console.log("");
+      console.log(`${totalUnverifiable} attempt(s) could not be simulated. Deploy the executor`);
+      console.log("and set executor/owner in the config, then re-run - otherwise `observed`");
+      console.log("can never be filled.");
+    }
+    console.log("");
+    console.log("What you CAN read from this run: the round telemetry. Rounds with routable > 0");
+    console.log("prove the scanner sees live prices; cleared counts tell you whether anything was");
+    console.log("ever worth attempting. If cleared is 0 across every round, the universe at this");
+    console.log("size produces no edge above the floor - that IS a result, just not a band.");
+  } else if (!anyPositiveUpper) {
     console.log("VERDICT: upper never clears zero on any chain.");
     console.log("Every attempt would have to fill at the quoted price just to break even on gas,");
     console.log("and nothing is left over. More hardware, a paid RPC or a faster loop will not fix");

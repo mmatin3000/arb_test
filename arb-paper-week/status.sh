@@ -31,8 +31,12 @@ for f in "$LEDGER_DIR"/*.rounds.jsonl; do
   [ -e "$f" ] || continue
   chain="$(basename "$f" | cut -d- -f1)"
   total="$(wc -l < "$f" | tr -d ' ')"
-  routable="$(grep -c '"routable":[1-9]' "$f" 2>/dev/null || echo 0)"
-  blind="$(grep -c '"routable":0' "$f" 2>/dev/null || echo 0)"
+  # grep -c prints "0" AND exits 1 when nothing matches, so `|| echo 0` appended a second 0 and
+  # the line printed as two. Capture once and let the fallback only supply a value when empty.
+  routable="$(grep -c '"routable":[1-9]' "$f" 2>/dev/null)" || true
+  blind="$(grep -c '"routable":0' "$f" 2>/dev/null)" || true
+  routable="${routable:-0}"
+  blind="${blind:-0}"
   printf '  %-9s rounds=%-6s routable=%-6s blind=%s\n' "$chain" "$total" "$routable" "$blind"
 done
 
