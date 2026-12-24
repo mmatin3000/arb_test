@@ -274,11 +274,13 @@ jq -s 'map(select(.type=="round")) | map(select(.cleared>0)) | length' logs/pape
 
 ```
 ! N row(s) could not be simulated (no executor / no contract code / RPC down).
-  They are excluded from trades, gas and every band. Deploy the executor and re-run.
+  They are not trades: excluded from fills, gas and the observed/lower bands. Their quoted
+  edge still counts in upper, because quoting needs no executor. Deploy the executor and re-run.
 ```
 
 یعنی آن تلاش‌ها **هرگز شبیه‌سازی نشده‌اند** — چون قراردادی برای شبیه‌سازی وجود نداشت. این ردیف‌ها از
-معامله‌ها، از گس و از همه‌ی باندها حذف می‌شوند، چون «شبیه‌سازی نشد» هیچ چیزی درباره‌ی بازار نمی‌گوید.
+معامله‌ها، از گس و از باندهای `observed` و `lower` حذف می‌شوند، چون «شبیه‌سازی نشد» هیچ چیزی درباره‌ی
+بازار نمی‌گوید. ولی لبه‌ی **قیمت**شان در `upper` می‌ماند، چون قیمت‌گذاری به قرارداد نیاز ندارد.
 
 در اولین نسخه، همین ردیف‌ها به‌اشتباه `revert` ثبت می‌شدند و یک هفته «قرارداد مستقر نشده» شبیه یک
 هفته «بازار در هر ۳۷ تلاش جواب نه داد» به نظر می‌رسید. اکنون تفکیک می‌شوند.

@@ -75,6 +75,8 @@ interface RoundTelemetry {
   /** The single best route seen across the whole run, with its edge. */
   topBps: number | null;
   topRoute: string | null;
+  /** Lines in the round log that were not valid JSON (a crash can leave a partial last line). */
+  badLines: number;
 }
 
 interface RoundRow {
@@ -128,6 +130,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
   let topRoute: string | null = null;
   let lastEdgeAt = "";
   let firstEdgeAt = "";
+  let badLines = 0;
 
   for (const file of files.sort()) {
     let text: string;
@@ -143,6 +146,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
       try {
         row = JSON.parse(trimmed) as RoundRow;
       } catch {
+        badLines++;
         continue;
       }
       if (row.type !== "round") continue;
@@ -217,6 +221,7 @@ function readRounds(dir: string, chainKey: string): RoundTelemetry | undefined {
     firstEdgeAt,
     topBps,
     topRoute,
+    badLines,
   };
 }
 
@@ -273,7 +278,11 @@ function pct(bps: number): string {
 }
 
 export function loadDir(dir: string, only?: string): Session[] {
-  const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+  // Per-round telemetry files also end in .jsonl, and they are NOT ledger segments: readRounds()
+  // reads them. Including them here made "10 segment(s) pooled, 7 empty" out of 5 ledgers (the
+  // five .rounds.jsonl files each parsed to zero TradeRecords and were counted as empty segments),
+  // so the report overstated how many ledger segments were pooled.
+  const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl") && !f.endsWith(".rounds.jsonl"));
   const byChain = new Map<string, string[]>();
 
   /** An empty ledger has no rows to identify it, so fall back to the name the runner gave it. */
@@ -453,7 +462,16 @@ changes that.`);
     totalUnverifiable += sm.unverifiable;
     const negativeUpper = sm.upperBps <= 0;
     // A ceiling below zero means the strategy loses money even when every attempt fills.
-    const verdict = sm.trades === 0 ? "no attempts" : negativeUpper ? "dead" : "worth watching";
+    // "no attempts" was wrong when attempts exist but could not be simulated: the row would say
+    // "no attempts" while the line right under it reports rows that were attempted.
+    const verdict =
+      sm.trades === 0
+        ? sm.unverifiable > 0
+          ? "not simulated"
+          : "no attempts"
+        : negativeUpper
+          ? "dead"
+          : "worth watching";
     if (!negativeUpper && sm.trades > 0) anyPositiveUpper = true;
     console.log(
       `${chainLabel(s.chainId).padEnd(10)}` +
@@ -470,9 +488,12 @@ changes that.`);
     if (sm.unverifiable > 0) {
       // The most important line in the report when it appears: these rows were never simulated,
       // so every "the market said no" drawn from them would be fiction.
+      // They DO still contribute to `upper`: the quote needs no executor, only the simulation does.
+      // Saying "excluded from every band" contradicted the upper figure printed right above it.
       console.log(
         `  ! ${sm.unverifiable} row(s) could not be simulated (no executor / no contract code / RPC down).` +
-          ` They are excluded from trades, gas and every band. Deploy the executor and re-run.`
+          ` They are not trades: excluded from fills, gas and the observed/lower bands. Their quoted` +
+          ` edge still counts in upper, because quoting needs no executor. Deploy the executor and re-run.`
       );
     }
     if (s.rounds) {
@@ -483,6 +504,10 @@ changes that.`);
         `  · ${r.rounds} round(s), ${r.routable} routable quote(s), ${r.cleared} cleared, ` +
           `${r.blind} blind, ${r.rpcCalls} rpc call(s)`
       );
+      // A rounded line can be left by a crash mid-write; rounding loss is tiny but silent. Say it.
+      if (r.badLines > 0) {
+        console.log(`  ! ${r.badLines} unreadable line(s) in the round telemetry were skipped`);
+      }
       if (r.largestBlindStreak >= 3) {
         console.log(`  ! longest blind streak: ${r.largestBlindStreak} round(s) — suspect the endpoint, not the market`);
       }
@@ -518,10 +543,12 @@ changes that.`);
           // 307 came within 5 bps" as "a floor/size question" overstates it: 0.3% of rounds is what
           // a random walk produces, and acting on it would be reading tea leaves.
           const rate = r.nearMisses / edgeSamples;
+          // 3 in 15869 is 0.02%, which toFixed(1) printed as "0.0%" — read as "none at all".
+          const rateText = rate < 0.001 ? "<0.1" : (rate * 100).toFixed(1);
           const verdictWord =
             rate >= 0.05
               ? `a floor/size question, not a universe question`
-              : `too rare to act on (${(rate * 100).toFixed(1)}% of rounds) — treat as noise, not a signal`;
+              : `too rare to act on (${rateText}% of rounds) — treat as noise, not a signal`;
           console.log(
             `    ${r.nearMisses} of ${edgeSamples} round(s) came within ${Number(FLASH_LOAN_FEE_BPS)} bps of breaking even over` +
               ` ${spanMinutes.toFixed(0)} min — ${verdictWord}`
@@ -594,20 +621,35 @@ changes that.`);
   console.log("");
 
   if (totalTrades === 0) {
-    // No attempt was ever simulated, so there is no band to read. Saying "upper never clears zero"
-    // here would be the report inventing a verdict from an empty file - and it did: a run with
-    // 1,592 rounds and 198,952 routable quotes printed "the edge is not there" while the ledger
-    // held nothing at all. The honest answer is that this session produced no evidence yet.
-    console.log("VERDICT: no verdict — nothing was ever simulated, so there is no band to read.");
+    // No attempt was ever simulated, so there is no observed band to read. Saying "upper never
+    // clears zero" here would be the report inventing a verdict from an empty file - and it did: a
+    // run with 1,592 rounds and 198,952 routable quotes printed "the edge is not there" while the
+    // ledger held nothing at all. The honest answer is that this session produced no evidence yet.
+    console.log("VERDICT: no verdict — nothing was ever simulated, so there is no observed band to read.");
     console.log("");
-    console.log("The scanner ran: the round telemetry above shows it quoting every round.");
-    console.log("The ledger is empty because no candidate cleared the floor and got simulated,");
-    console.log("or because a simulation could not run (no executor deployed).");
     if (totalUnverifiable > 0) {
+      // Candidates DID clear the floor and WERE booked; only the simulation failed because there
+      // is no executor. Their quotes define `upper` (quoting needs no executor) - and printing
+      // "no band to read" without that fact buried a +58 bps ceiling under a no-verdict line for
+      // a whole week of paper running.
+      const quoted = sessions.filter((s) => s.summary.unverifiable > 0);
+      console.log(`${totalUnverifiable} attempt(s) cleared the floor but could not be simulated:`);
+      console.log("no executor/owner in the config (or no contract at the address), so there is");
+      console.log("nothing to execute against. Their quotes are real - quoting needs no executor -");
+      console.log("so the ceiling is known:");
+      for (const s of quoted) {
+        console.log(
+          `  ${chainLabel(s.chainId).padEnd(10)} ${String(s.summary.unverifiable).padStart(3)} quoted attempt(s)  upper ${pct(s.summary.upperBps)}`
+        );
+      }
       console.log("");
-      console.log(`${totalUnverifiable} attempt(s) could not be simulated. Deploy the executor`);
-      console.log("and set executor/owner in the config, then re-run - otherwise `observed`");
-      console.log("can never be filled.");
+      console.log("That ceiling is QUOTES ONLY: nothing was filled, no gas was spent, and `observed`");
+      console.log("stays empty until a simulation runs. Deploy the executor (arb-contract-deploy),");
+      console.log("set executor/owner in the config, then re-run - otherwise `observed` can never be filled.");
+    } else {
+      console.log("The scanner ran: the round telemetry above shows it quoting every round.");
+      console.log("The ledger is empty because no candidate cleared the floor and got simulated,");
+      console.log("or because a simulation could not run (no executor deployed).");
     }
     console.log("");
     console.log("What you CAN read from this run: the round telemetry. Rounds with routable > 0");
