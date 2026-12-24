@@ -42,14 +42,26 @@ echo "=== rounds actually scanned (per chain) ==="
 for f in "$LEDGER_DIR"/*.rounds.jsonl; do
   [ -e "$f" ] || continue
   chain="$(basename "$f" | cut -d- -f1)"
-  total="$(wc -l < "$f" | tr -d ' ')"
-  # grep -c prints "0" AND exits 1 when nothing matches, so `|| echo 0` appended a second 0 and
-  # the line printed as two. Capture once and let the fallback only supply a value when empty.
-  routable="$(grep -c '"routable":[1-9]' "$f" 2>/dev/null)" || true
-  blind="$(grep -c '"routable":0' "$f" 2>/dev/null)" || true
-  routable="${routable:-0}"
-  blind="${blind:-0}"
-  printf '  %-9s rounds=%-6s routable=%-6s blind=%s\n' "$chain" "$total" "$routable" "$blind"
+  # The round log carries more than rounds: a cleared round also writes an `opportunity` event
+  # and a `paper_round` event, and a crash can leave a partial line. `wc -l` counted all of them
+  # (16,784 lines vs 16,754 rounds on mainnet), so count parsed `type:"round"` rows the same way
+  # the report does - an unreadable line is skipped, not guessed at.
+  counts="$(node -e '
+    const fs = require("fs");
+    let rounds = 0, routable = 0, blind = 0;
+    for (const line of fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (row.type !== "round") continue;
+      rounds++;
+      if (row.routable > 0) routable++;
+      else if (row.routable === 0) blind++;
+    }
+    console.log(rounds, routable, blind);
+  ' "$f")"
+  read -r total routable blind <<< "$counts"
+  printf '  %-9s rounds=%-6s routable=%-6s blind=%s\n' "$chain" "${total:-0}" "${routable:-0}" "${blind:-0}"
 done
 
 echo ""
